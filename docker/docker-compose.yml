@@ -1,0 +1,33 @@
+services:
+  report-generator:
+    # 通过 1ms.run 加速拉取 GHCR 私有镜像；把 <GITHUB_USER>/<REPO_NAME> 换成你的实际值
+    image: ghcr.1ms.run/<GITHUB_USER>/<REPO_NAME>:latest
+    container_name: monthly-report-generator
+    ports:
+      - "25432:5000"
+    restart: unless-stopped
+    environment:
+      # 生成文件保留时长（小时），超时自动从容器临时目录删除，默认 24
+      - DOWNLOAD_TTL_HOURS=24
+    labels:
+      # 只让 watchtower 监控本容器（配合下方 WATCHTOWER_LABEL_ENABLE=true）
+      - com.centurylinklabs.watchtower.enable=true
+
+  watchtower:
+    # watchtower 自身也从加速通道拉取
+    image: docker.1ms.run/containrrr/watchtower:latest
+    container_name: watchtower
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # 宿主机 docker 登录凭据（含 ghcr 的 token），让 watchtower 能拉私有镜像
+      # 群晖/威联通若不是 root 用户，把 /root 改成你的实际 home 路径
+      - /root/.docker/config.json:/config.json:ro
+    environment:
+      - TZ=Asia/Shanghai
+      # 每 5 分钟检查一次新镜像
+      - WATCHTOWER_POLL_INTERVAL=300
+      # 只更新带 watchtower.enable=true 标签的容器，不动 NAS 上其他容器
+      - WATCHTOWER_LABEL_ENABLE=true
+      # 更新后清理旧镜像
+      - WATCHTOWER_CLEANUP=true

@@ -1,0 +1,24 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 测试与样例数据（含敏感质量数据，不入库）
+*.zip
+log
+.workbuddy/
+
+# 样例/中间报告文件
+*测试*.pptx
+*样例*.pptx
+
+# 桌面版打包产物
+desktop/build/
+desktop/dist/
+*.spec
+*.exe
+*.pkg
+
+# 系统文件
+.DS_Store
+Thumbs.db
