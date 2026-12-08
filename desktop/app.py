@@ -76,6 +76,17 @@ HTML_TEMPLATE = """
         .download-btn:hover { transform: translateY(-2px); }
         .download-btn:disabled { background: #ccc; cursor: not-allowed; transform: none; }
         .reset-btn { width: 100%; padding: 12px; background: #6c757d; color: white; border: none; border-radius: 10px; font-size: 14px; cursor: pointer; margin-top: 20px; }
+        @media (max-width: 600px) {
+            body { padding: 10px; align-items: flex-start; }
+            .container { padding: 24px 18px; border-radius: 16px; }
+            h1 { font-size: 20px; margin-bottom: 24px; }
+            .factory-buttons { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+            .factory-buttons label { width: 100%; padding: 11px 4px; font-size: 13px; white-space: normal; text-align: center; border-radius: 10px; }
+            input[type="text"], input[type="number"], select { font-size: 16px; padding: 11px 12px; }
+            .date-group { gap: 10px; }
+            .upload-mode label { font-size: 14px; margin-right: 12px; }
+            .download-btn { font-size: 15px; }
+        }
     </style>
 </head>
 <body>
