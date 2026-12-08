@@ -517,15 +517,15 @@ HTML_TEMPLATE = """
             btn1.onclick = () => saveFile('factory');
             downloadButtons.appendChild(btn1);
             
-            // 集团报告
-            const btn2 = document.createElement('button');
-            btn2.className = 'download-btn';
-            btn2.id = 'downloadBtn-group';
-            btn2.textContent = '📊 保存集团报告';
-            btn2.disabled = true;
-            btn2.style.opacity = '0.6';
-            btn2.onclick = () => saveFile('group');
-            downloadButtons.appendChild(btn2);
+            // 集团报告：暂时隐藏下载按钮，后端仍照常生成，只是不提供下载
+            // const btn2 = document.createElement('button');
+            // btn2.className = 'download-btn';
+            // btn2.id = 'downloadBtn-group';
+            // btn2.textContent = '📊 保存集团报告';
+            // btn2.disabled = true;
+            // btn2.style.opacity = '0.6';
+            // btn2.onclick = () => saveFile('group');
+            // downloadButtons.appendChild(btn2);
             
             // 海外模板报告（封面年月按用户选择替换）
             const btn3 = document.createElement('button');
@@ -540,8 +540,7 @@ HTML_TEMPLATE = """
             // 开始自动缓存
             log('开始缓存报告文件...');
             cacheFile(files.factory, 'factory').then(() => {
-                return cacheFile(files.group, 'group');
-            }).then(() => {
+                // 集团报告暂不下载，跳过缓存
                 return cacheFile(files.overseas, 'overseas');
             }).then(() => {
                 log('✓ 所有报告缓存完成！');
