@@ -1,7 +1,7 @@
 services:
   report-generator:
-    # 通过 1ms.run 加速拉取 GHCR 私有镜像；把 <GITHUB_USER>/<REPO_NAME> 换成你的实际值
-    image: ghcr.1ms.run/<GITHUB_USER>/<REPO_NAME>:latest
+    # 通过 1ms.run 加速拉取 GHCR 私有镜像
+    image: ghcr.1ms.run/leetienfu/monthly-report-generator:latest
     container_name: monthly-report-generator
     ports:
       - "25432:5000"
@@ -20,9 +20,6 @@ services:
     restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      # 宿主机 docker 登录凭据（含 ghcr 的 token），让 watchtower 能拉私有镜像
-      # 群晖/威联通若不是 root 用户，把 /root 改成你的实际 home 路径
-      - /root/.docker/config.json:/config.json:ro
     environment:
       - TZ=Asia/Shanghai
       # 每 5 分钟检查一次新镜像

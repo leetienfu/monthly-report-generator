@@ -5,8 +5,8 @@ watchtower 自动检测新版本并升级。**代码 push 后，NAS 会自动更
 
 ## 工作原理
 
-- 代码在 GitHub 私有仓库，`main` 分支每次 push 触发 GitHub Actions 构建 Docker 镜像
-- 镜像推送到 GHCR（GitHub 官方容器仓库），标签 `latest`
+- 代码在 GitHub 公开仓库，`main` 分支每次 push 触发 GitHub Actions 构建 Docker 镜像
+- 镜像推送到 GHCR（GitHub 官方容器仓库），标签 `latest`，公开镜像无需登录
 - NAS 通过 1ms.run 的加速域名 `ghcr.1ms.run` 拉取镜像（解决国内访问 GHCR 慢的问题）
 - watchtower 每 5 分钟检查一次镜像，发现新版本自动拉取并重启应用
 
@@ -14,31 +14,40 @@ watchtower 自动检测新版本并升级。**代码 push 后，NAS 会自动更
 
 ## 首次部署（一次性）
 
-### 1. 准备 GitHub Token
-
-在 GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic) 生成一个 Token，
-勾选 `read:packages` 权限。这个 Token 用于 NAS 拉取 GHCR 私有镜像。
-
-### 2. NAS 上登录 GHCR 加速域名
+SSH 登录 NAS，创建目录并把配置写进去：
 
 ```bash
-# 把 <GITHUB_USER> 和 <TOKEN> 换成你的实际值
-echo <TOKEN> | docker login ghcr.1ms.run -u <GITHUB_USER> --password-stdin
-```
+mkdir -p /volume1/docker/monthly-report && cd /volume1/docker/monthly-report
+cat > docker-compose.yml <<'EOF'
+services:
+  report-generator:
+    image: ghcr.1ms.run/leetienfu/monthly-report-generator:latest
+    container_name: monthly-report-generator
+    ports:
+      - "25432:5000"
+    restart: unless-stopped
+    environment:
+      - DOWNLOAD_TTL_HOURS=24
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
 
-登录凭据会保存到 `/root/.docker/config.json`，watchtower 会读取它来拉取私有镜像。
-如果 NAS 用的不是 root 用户，登录后再确认凭据文件路径，并同步修改 `docker-compose.yml` 里 watchtower 的挂载路径。
-
-### 3. 修改 compose 中的占位符
-
-编辑 `docker-compose.yml`，把 `<GITHUB_USER>` 和 `<REPO_NAME>` 换成你的 GitHub 用户名和仓库名。
-
-### 4. 启动
-
-```bash
-cd docker
+  watchtower:
+    image: docker.1ms.run/containrrr/watchtower:latest
+    container_name: watchtower
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - TZ=Asia/Shanghai
+      - WATCHTOWER_POLL_INTERVAL=300
+      - WATCHTOWER_LABEL_ENABLE=true
+      - WATCHTOWER_CLEANUP=true
+EOF
 docker compose up -d
 ```
+
+> 路径 `/volume1/docker/monthly-report` 按你 NAS 实际情况改（群晖是 `/volume1/...`，威联通是 `/share/...`）。
+> 如果 NAS 上是旧版容器在占用 25432 端口，先执行 `docker compose down` 或删掉旧容器再 up。
 
 两个容器会启动：应用本身 + watchtower。之后无需手动干预。
 
@@ -48,9 +57,7 @@ docker compose up -d
 - **升级**：在这台电脑改完代码 `git push` 即可，watchtower 会在 5 分钟内自动拉取新镜像并重启应用
 - **手动触发升级检查**：
   ```bash
-  docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-    -v /root/.docker/config.json:/config.json:ro \
-    containrrr/watchtower --run-once
+  docker run --rm -v /var/run/docker.sock:/var/run/docker.sock containrrr/watchtower --run-once
   ```
 
 ## 常用命令
@@ -74,4 +81,3 @@ docker compose down
 1. watchtower 使用 `WATCHTOWER_LABEL_ENABLE=true`，只更新带 `watchtower.enable=true` 标签的容器，
    **不会动 NAS 上的其他容器**。
 2. 生成文件保留 24 小时自动清理，可用 `DOWNLOAD_TTL_HOURS` 环境变量调整。
-3. GitHub Actions 需要仓库开启 Packages 权限（Settings → Actions → General → Workflow permissions 勾选 `read and write`）。
