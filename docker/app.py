@@ -828,6 +828,19 @@ def generate():
                 if not factory_dirs:
                     return "未在压缩包中找到工厂文件夹（需包含 01.制程问题 或 02.成品问题）", 400
 
+            # 集团报告按指定顺序汇总：新塘 → 石滩 → 东莞 → 外协（同类按目录名）
+            GROUP_FACTORY_ORDER = ['新塘', '石滩', '东莞', '外协']
+
+            def _group_order_key(item):
+                name = item[0]
+                for idx, key in enumerate(GROUP_FACTORY_ORDER):
+                    if key in name:
+                        return (idx, name)
+                return (len(GROUP_FACTORY_ORDER), name)
+
+            group_dirs = sorted(factory_dirs, key=_group_order_key)
+            print(f"集团报告工厂顺序: {[n for n, _ in group_dirs]}")
+
             # 生成制造厂模板：每个工厂一份
             print("\n" + "=" * 50)
             print(f"生成制造厂模板... 共 {len(factory_dirs)} 个工厂")
@@ -863,7 +876,7 @@ def generate():
 
             prs_group, total_generated_group, total_found_group, _, _ = generate_report(
                 GROUP_TEMPLATE_PATH, images_dir, year, month, "集团模板",
-                skip_compression=True, image_dirs=[d for _, d in factory_dirs]
+                skip_compression=True, image_dirs=[d for _, d in group_dirs]
             )
 
             filename_group = f"亚太事业部工作质量问题{year}年{month}月报告.pptx"
@@ -881,7 +894,7 @@ def generate():
 
             prs_overseas, total_generated_overseas, total_found_overseas, _, _ = generate_report(
                 OVERSEAS_TEMPLATE_PATH, images_dir, year, month, "海外模板",
-                skip_compression=True, factory_groups=[(n, d) for n, d in factory_dirs]
+                skip_compression=True, factory_groups=[(n, d) for n, d in group_dirs]
             )
 
             filename_overseas = f"海外质安部月度会议-亚太事业部({year}年{month}月).pptx"
