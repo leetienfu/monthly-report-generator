@@ -12,6 +12,10 @@ from PIL import Image
 from pptx import Presentation
 from pptx.util import Inches, Pt, Cm
 from pptx.oxml.ns import qn
+try:
+    from pypinyin import lazy_pinyin
+except ImportError:  # 未安装依赖时仍可生成，工厂拼音退化为内置映射
+    lazy_pinyin = None
 
 
 class ReportProcessor:
@@ -109,6 +113,14 @@ class ReportProcessor:
                 "外观不良": [],
                 "包装不良": [],
                 "其他": []
+            },
+            "原材料问题": {
+                "机加问题": [],
+                "错漏装": [],
+                "组装不良": [],
+                "外观不良": [],
+                "包装不良": [],
+                "其他": []
             }
         }
         
@@ -127,7 +139,13 @@ class ReportProcessor:
         
         if os.path.exists(product_path):
             self.collect_images_for_categories(product_path, categories["成品问题"], "成品问题", is_top_level=True)
-        
+
+        # 处理原材料问题（只进工厂成品06.其他 / 集团附照片页 / 海外第4页）
+        raw_path = os.path.join(base_path, "03.原材料问题")
+        print(f"原材料问题路径: {raw_path}, 存在: {os.path.exists(raw_path)}")
+        if os.path.exists(raw_path):
+            self.collect_images_for_categories(raw_path, categories["原材料问题"], "原材料问题", is_top_level=True)
+
         # 对图片进行排序
         def sort_images(images):
             """对图片列表进行排序，相同名称的图片中，没有后缀的排在前面，然后是有-1、-2等后缀的按数字顺序排列"""
@@ -457,10 +475,80 @@ class ReportProcessor:
                 total_generated_images += generated
             else:
                 print(f"制程问题 - {category}: 无图片，跳过")
-        
+
+        # 集团模板：原材料问题填第8页表格，照片放第9页附照片页（可续页）
+        if template_type == "集团模板" and image_categories.get("原材料问题"):
+            raw_images = []
+            for imgs in image_categories["原材料问题"].values():
+                raw_images.extend(imgs)
+            total_generated_images += self._process_group_raw(prs, raw_images, skip_compression)
+
         print(f"\n处理完成，模板现在共有 {len(prs.slides)} 张幻灯片")
         return total_generated_images, original_pictures_count, total_cleared_pictures
-    
+
+    def _fill_group_raw_table(self, slide, groups):
+        """集团第8页原材料表格：只填工程名称(项目)与问题描述，其他列留空，最多填满数据行。"""
+        for shape in slide.shapes:
+            if not shape.has_table:
+                continue
+            table = shape.table
+            if len(table.columns) < 5 or len(table.rows) < 2:
+                continue
+            filled = 0
+            for row_idx in range(1, len(table.rows)):
+                if filled >= len(groups):
+                    break
+                image_name = groups[filled][0][1]
+                project, location, unit, line, desc = self.parse_issue_fields(image_name)
+                for col, value in ((0, project), (3, desc)):
+                    cell = table.cell(row_idx, col)
+                    paras = cell.text_frame.paragraphs
+                    if paras and paras[0].runs:
+                        paras[0].runs[0].text = value
+                        for r in paras[0].runs[1:]:
+                            r.text = ''
+                    elif paras:
+                        paras[0].text = value
+                    else:
+                        cell.text = value
+                    self._set_cell_font(cell, self.TABLE_FONT_NAME, self.TABLE_FONT_SIZE)
+                filled += 1
+            print(f"集团原材料表格已填写 {filled} 行（项目+问题描述）")
+            return filled
+        return 0
+
+    def _process_group_raw(self, prs, raw_images, skip_compression=False):
+        """集团模板原材料：第8页表格填项目/描述，第9页附照片页放照片，可续页。"""
+        if not raw_images:
+            return 0
+        groups = self.group_images_by_issue(raw_images)
+        if len(prs.slides) > 7:
+            self._fill_group_raw_table(prs.slides[7], groups)
+        if len(prs.slides) <= 8:
+            print("警告: 集团模板缺少原材料附照片页（索引8）")
+            return 0
+        base_slide = prs.slides[8]
+        pages = self._plan_factory_pages(raw_images)
+        slides = [base_slide]
+        insert_index = 9
+        for i in range(1, len(pages)):
+            new_slide = self.insert_duplicate_slide(prs, base_slide, insert_index, "集团模板")
+            slides.append(new_slide)
+            insert_index += 1
+        for s in slides:
+            self.clear_slide_content(s)
+        processed = 0
+        for slide, page_items in zip(slides, pages):
+            for item, left, width in page_items:
+                image_path, image_name = item[0], item[1]
+                try:
+                    self._add_factory_picture(slide, image_path, left, self._F_TOP, width, self._F_HEIGHT, skip_compression)
+                    processed += 1
+                except Exception as e:
+                    print(f"❌ 集团原材料附照片失败 {image_name}: {e}")
+        print(f"集团原材料附照片处理完成: {processed} 张 / {len(pages)} 页")
+        return processed
+
     def process_overseas(self, prs, image_categories, skip_compression=False):
         """海外模板：制程+成品所有问题合并到第5页（索引4），每个问题一页，
         复用制造厂 16:9 照片布局 + 顶部7列表格。返回 (处理图片数, 页数, 0)。"""
@@ -535,71 +623,142 @@ class ReportProcessor:
                         changed += 1
         return changed
 
+    def _fill_overseas_raw_table(self, slide, image_name):
+        """海外第4页原材料5列表格：只填项目名称与质量问题描述，其他列留空。"""
+        for shape in slide.shapes:
+            if not shape.has_table:
+                continue
+            table = shape.table
+            if len(table.rows) < 2 or len(table.columns) < 5:
+                continue
+            project, location, unit, line, desc = self.parse_issue_fields(image_name)
+            for col, value in ((0, project), (3, desc)):
+                cell = table.cell(1, col)
+                paras = cell.text_frame.paragraphs
+                if paras and paras[0].runs:
+                    paras[0].runs[0].text = value
+                    for r in paras[0].runs[1:]:
+                        r.text = ''
+                elif paras:
+                    paras[0].text = value
+                else:
+                    cell.text = value
+                self._set_cell_font(cell, self.TABLE_FONT_NAME, self.TABLE_FONT_SIZE)
+            print(f"  海外原材料表格已填写: 项目={project}, 描述={desc}")
+            return True
+        print("  ⚠️ 未找到原材料5列表格")
+        return False
+
+    def _apply_overseas_raw_titles(self, slides, factory_name):
+        """把海外原材料页标题改成「（一）原材料质量问题（工厂名）」。"""
+        title = f'（一）原材料质量问题（{factory_name}）'
+        changed = 0
+        for slide in slides:
+            for shape in slide.shapes:
+                if not shape.has_text_frame:
+                    continue
+                for para in shape.text_frame.paragraphs:
+                    if '原材料质量问题' in para.text:
+                        self._replace_para_text(para, title)
+                        changed += 1
+        return changed
+
     def process_overseas_multi(self, prs, factory_groups, skip_compression=False):
-        """海外汇总：按工厂顺序汇总所有图片，每个工厂的每页标题都带工厂名。
+        """海外汇总：第4页放原材料问题（每问题一页），第5页起放制程/成品问题。
         factory_groups: [(工厂名, 该工厂图片目录), ...]
         """
-        base_slide_index = 4
-        if len(prs.slides) <= base_slide_index:
+        if len(prs.slides) <= 4:
             print("警告: 海外模板页数不足5页，跳过")
             return 0, 0, 0
+        raw_base = prs.slides[3]
+        factory_base = prs.slides[4]
 
-        # 先把所有工厂的图片按工厂顺序排成页面计划，避免复制多余页面
-        plans = []  # [(factory_name, proc, subcat, continued, page_items), ...]
+        # 先按工厂顺序收集原材料与制程/成品的页面计划
+        raw_plans = []      # [(factory_name, continued, page_items), ...]
+        factory_plans = []  # [(factory_name, proc, subcat, continued, page_items), ...]
         for factory_name, images_dir in factory_groups:
             print(f"\n海外汇总：处理工厂 [{factory_name}] {images_dir}")
             categories, found = self.categorize_images(images_dir)
             if not found:
-                print(f"工厂 [{factory_name}] 没有制程/成品图片，跳过")
+                print(f"工厂 [{factory_name}] 没有图片，跳过")
                 continue
+
+            raw_images = []
+            for imgs in categories.get("原材料问题", {}).values():
+                raw_images.extend(imgs)
+            if raw_images:
+                for group in self.group_images_by_issue(raw_images):
+                    for page_no, page_items in enumerate(self._plan_factory_pages(group)):
+                        raw_plans.append((factory_name, page_no > 0, page_items))
+
             tagged = []
             for main_cat, proc_label in (("制程问题", "过程"), ("成品问题", "成品")):
                 for subcat, images in categories.get(main_cat, {}).items():
                     for (path, name) in images:
                         tagged.append((path, name, proc_label, subcat))
-            groups = self._group_images_tagged(tagged)
-            for proc, subcat, items in groups:
+            for proc, subcat, items in self._group_images_tagged(tagged):
                 for page_no, page_items in enumerate(self._plan_factory_pages(items)):
-                    plans.append((factory_name, proc, subcat, page_no > 0, page_items))
-        print(f"海外汇总共 {len(plans)} 页计划")
+                    factory_plans.append((factory_name, proc, subcat, page_no > 0, page_items))
+        print(f"海外汇总页数计划: 原材料 {len(raw_plans)} 页 / 制造厂问题 {len(factory_plans)} 页")
 
-        base_slide = prs.slides[base_slide_index]
-        slides = [base_slide]
-        insert_index = base_slide_index + 1
-        for i in range(1, len(plans)):
-            new_slide = self.insert_duplicate_slide(prs, base_slide, insert_index, "海外模板")
-            slides.append(new_slide)
+        # 原材料页插在原第4页之后；制造厂页插在原第5页之后（注意原材料插入造成的偏移）
+        raw_slides = [raw_base]
+        insert_index = 4
+        for i in range(1, len(raw_plans)):
+            raw_slides.append(self.insert_duplicate_slide(prs, raw_base, insert_index, "海外模板"))
             insert_index += 1
-        for s in slides:
+        factory_insert_index = 5 + max(0, len(raw_plans) - 1)
+        factory_slides = [factory_base]
+        for i in range(1, len(factory_plans)):
+            factory_slides.append(self.insert_duplicate_slide(prs, factory_base, factory_insert_index, "海外模板"))
+            factory_insert_index += 1
+
+        if raw_plans:
+            for s in raw_slides:
+                self.clear_slide_content(s)
+        for s in factory_slides:
             self.clear_slide_content(s)
 
         processed = 0
+        raw_factory_slide_map = {}
+        for slide, (factory_name, continued, page_items) in zip(raw_slides, raw_plans):
+            raw_factory_slide_map.setdefault(factory_name, []).append(slide)
+            for item, left, width in page_items:
+                image_path, image_name = item[0], item[1]
+                try:
+                    self._add_factory_picture(slide, image_path, left, self._F_TOP, width, self._F_HEIGHT, skip_compression)
+                    processed += 1
+                except Exception as e:
+                    print(f"❌ 添加海外原材料图片失败 {image_name}: {e}")
+            if page_items:
+                try:
+                    self._fill_overseas_raw_table(slide, page_items[0][0][1])
+                except Exception as e:
+                    print(f"⚠️ 填写海外原材料表格失败: {e}")
+
         factory_slide_map = {}
-        for slide, plan in zip(slides, plans):
-            factory_name, proc, subcat, continued, page_items = plan
+        for slide, (factory_name, proc, subcat, continued, page_items) in zip(factory_slides, factory_plans):
             factory_slide_map.setdefault(factory_name, []).append(slide)
             for (image_path, image_name, _), left, width in page_items:
                 try:
-                    self._add_factory_picture(
-                        slide, image_path, left, self._F_TOP,
-                        width, self._F_HEIGHT, skip_compression
-                    )
+                    self._add_factory_picture(slide, image_path, left, self._F_TOP, width, self._F_HEIGHT, skip_compression)
                     processed += 1
                 except Exception as e:
                     print(f"❌ 添加海外汇总图片失败 {image_name}: {e}")
             if page_items:
                 try:
-                    self._fill_overseas_table(
-                        slide, proc, subcat, page_items[0][0][1], continued
-                    )
+                    self._fill_overseas_table(slide, proc, subcat, page_items[0][0][1], continued)
                 except Exception as e:
                     print(f"⚠️ 填写海外汇总表格失败: {e}")
 
-        for factory_name, factory_slides in factory_slide_map.items():
-            n = self._apply_overseas_titles(factory_slides, factory_name)
+        for factory_name, slides_for_factory in raw_factory_slide_map.items():
+            n = self._apply_overseas_raw_titles(slides_for_factory, factory_name)
+            print(f"海外原材料标题已更新：{factory_name} × {n}")
+        for factory_name, slides_for_factory in factory_slide_map.items():
+            n = self._apply_overseas_titles(slides_for_factory, factory_name)
             print(f"海外汇总标题已更新：{factory_name} × {n}")
 
-        print(f"海外汇总处理完成: {processed} 张图片 / {len(plans)} 页")
+        print(f"海外汇总处理完成: {processed} 张图片 / 原材料 {len(raw_plans)} 页 + 制造厂 {len(factory_plans)} 页")
         return processed, 0, 0
 
     def apply_overseas_placeholders(self, prs, year, month):
@@ -1526,6 +1685,33 @@ class ReportProcessor:
         '07': 'Jul', '08': 'Aug', '09': 'Sep', '10': 'Oct', '11': 'Nov', '12': 'Dec',
     }
 
+    def _factory_english_name(self, factory_name):
+        """把工厂文件夹名转成封面英文行用的拼音名。
+
+        新塘工厂 -> Xintang，外协厂(纵横) -> Waixie(zongheng)。
+        去掉“工厂/制造厂/厂”这类通用后缀，只保留可识别的厂名部分。
+        """
+        name = str(factory_name).strip()
+        short = re.sub(r'(制造厂|工厂|厂)(?=[（(]|$)', '', name).strip() or name
+        if not any('\u4e00' <= ch <= '\u9fff' for ch in short):
+            return short
+
+        if lazy_pinyin is None:
+            fallback = {
+                '新塘': 'Xintang',
+                '石滩': 'Shitan',
+                '东莞': 'Dongguan',
+                '外协(纵横)': 'Waixie(zongheng)',
+                '外协(美而特)': 'Waixie(meierte)',
+            }
+            return fallback.get(short, short)
+
+        py = ''.join(lazy_pinyin(short))
+        py = re.sub(r'[^0-9A-Za-z()]', '', py)
+        if not py:
+            return short
+        return py[:1].upper() + py[1:]
+
     def _replace_para_text(self, paragraph, new_text):
         """把整段文本替换为 new_text，保留首个 run 的字体格式。"""
         runs = paragraph.runs
@@ -1545,7 +1731,7 @@ class ReportProcessor:
             cn, en = entry
         else:
             cn = factory_name
-            en = self.FACTORY_MAP.get(cn, (cn, cn))[1]
+            en = self._factory_english_name(cn)
         y = str(year)
         m = str(int(month))
         m2 = f"{int(month):02d}"
@@ -1674,16 +1860,25 @@ def generate_report(template_path, images_dir, year, month, template_type="广�
     print("开始分类图片...")
     if image_dirs:
         subcat_keys = ["机加问题", "错漏装", "组装不良", "外观不良", "包装不良", "其他"]
-        image_categories = {m: {k: [] for k in subcat_keys} for m in ("制程问题", "成品问题")}
+        image_categories = {m: {k: [] for k in subcat_keys} for m in ("制程问题", "成品问题", "原材料问题")}
         total_found_images = 0
         for d in image_dirs:
             cats, found = processor.categorize_images(d)
             total_found_images += found
-            for main in ("制程问题", "成品问题"):
+            for main in ("制程问题", "成品问题", "原材料问题"):
                 for sub, imgs in cats.get(main, {}).items():
                     image_categories[main].setdefault(sub, []).extend(imgs)
     else:
         image_categories, total_found_images = processor.categorize_images(images_dir)
+
+    # 制造厂模板：原材料问题并入成品部分 06.其他（只放这一处）
+    if template_type not in ("集团模板", "海外模板") and image_categories.get("原材料问题"):
+        raw_images = []
+        for imgs in image_categories["原材料问题"].values():
+            raw_images.extend(imgs)
+        if raw_images:
+            image_categories["成品问题"]["其他"].extend(raw_images)
+            print(f"原材料问题 {len(raw_images)} 张已并入成品部分 06.其他")
 
     # 处理幻灯片
     print("开始处理幻灯片...")

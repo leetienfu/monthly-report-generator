@@ -127,7 +127,8 @@ HTML_TEMPLATE = """
                         打开月份文件夹后，里面应当是各个工厂子文件夹，例如：<br>
                         &nbsp;&nbsp;10月\\东莞工厂\\01.制程问题\\<br>
                         &nbsp;&nbsp;10月\\东莞工厂\\02.成品问题\\<br>
-                        系统会自动识别每个工厂，分别生成制造厂报告，并额外汇总生成 1 份海外质安部报告。
+                        &nbsp;&nbsp;10月\\东莞工厂\\03.原材料问题\\<br>
+                        系统会自动识别每个工厂，分别生成制造厂报告，并额外汇总生成 1 份海外质安部报告；原材料问题会进工厂成品06.其他、集团原材料附照片页和海外第4页。
                     </div>
                     <div class="file-count" id="fileCount"></div>
                 </div>
@@ -179,7 +180,7 @@ HTML_TEMPLATE = """
 
         // 月目录里的这些照片不参与报告生成，前端也不上传，避免白传几百张
         function shouldSkipImage(relativePath) {
-            return relativePath.includes('03.原材料问题') || relativePath.includes('合格照片');
+            return relativePath.includes('合格照片');
         }
 
         function log(message) {
@@ -774,7 +775,7 @@ def generate():
                 
                 # 检查是否在子目录中找到了正确的文件夹结构
                 sub_items = os.listdir(sub_dir)
-                if any(item.startswith('01.') or item.startswith('02.') for item in sub_items):
+                if any(item.startswith(('01.', '02.', '03.')) for item in sub_items):
                     print("移动子目录内容到正确位置...")
                     for item in sub_items:
                         src_path = os.path.join(sub_dir, item)
@@ -795,14 +796,14 @@ def generate():
                     if not os.path.isdir(sub):
                         continue
                     if any(os.path.isdir(os.path.join(sub, issue))
-                           for issue in ('01.制程问题', '02.成品问题')):
+                           for issue in ('01.制程问题', '02.成品问题', '03.原材料问题')):
                         return True
                 return False
 
             top_items = [n for n in os.listdir(images_dir)
                          if os.path.isdir(os.path.join(images_dir, n))]
             root_has_issues = any(os.path.isdir(os.path.join(images_dir, issue))
-                                  for issue in ('01.制程问题', '02.成品问题'))
+                                  for issue in ('01.制程问题', '02.成品问题', '03.原材料问题'))
             if (len(top_items) == 1 and not root_has_issues
                     and _has_factory_layer(os.path.join(images_dir, top_items[0]))):
                 images_dir = os.path.join(images_dir, top_items[0])
@@ -811,7 +812,7 @@ def generate():
             # 识别工厂层：月目录下每个含 01./02. 的子文件夹算一个工厂
             factory_dirs = []
             if root_has_issues or any(os.path.isdir(os.path.join(images_dir, issue))
-                                      for issue in ('01.制程问题', '02.成品问题')):
+                                      for issue in ('01.制程问题', '02.成品问题', '03.原材料问题')):
                 factory_cn_default = {'xintang': '新塘', 'shitan1': '石滩一',
                                       'shitan2': '石滩二', 'dongguan': '东莞'}.get(factory, '新塘')
                 factory_dirs = [(factory_cn_default, images_dir)]
@@ -822,7 +823,7 @@ def generate():
                     if not os.path.isdir(d):
                         continue
                     if any(os.path.isdir(os.path.join(d, issue))
-                           for issue in ('01.制程问题', '02.成品问题')):
+                           for issue in ('01.制程问题', '02.成品问题', '03.原材料问题')):
                         factory_dirs.append((name, d))
                 print(f"检测到 {len(factory_dirs)} 个工厂: {[n for n, _ in factory_dirs]}")
                 if not factory_dirs:
