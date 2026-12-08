@@ -521,6 +521,87 @@ class ReportProcessor:
         print(f"海外模板处理完成: {processed} 张图片 / {total_pages} 页")
         return processed, 0, 0
 
+    def _apply_overseas_titles(self, slides, factory_name):
+        """把海外汇总第5页标题改成「（二）制造厂质量问题（工厂名）」，保留原字体格式。"""
+        title = f'（二）制造厂质量问题（{factory_name}）'
+        changed = 0
+        for slide in slides:
+            for shape in slide.shapes:
+                if not shape.has_text_frame:
+                    continue
+                for para in shape.text_frame.paragraphs:
+                    if '制造厂质量问题' in para.text:
+                        self._replace_para_text(para, title)
+                        changed += 1
+        return changed
+
+    def process_overseas_multi(self, prs, factory_groups, skip_compression=False):
+        """海外汇总：按工厂顺序汇总所有图片，每个工厂的每页标题都带工厂名。
+        factory_groups: [(工厂名, 该工厂图片目录), ...]
+        """
+        base_slide_index = 4
+        if len(prs.slides) <= base_slide_index:
+            print("警告: 海外模板页数不足5页，跳过")
+            return 0, 0, 0
+
+        # 先把所有工厂的图片按工厂顺序排成页面计划，避免复制多余页面
+        plans = []  # [(factory_name, proc, subcat, continued, page_items), ...]
+        for factory_name, images_dir in factory_groups:
+            print(f"\n海外汇总：处理工厂 [{factory_name}] {images_dir}")
+            categories, found = self.categorize_images(images_dir)
+            if not found:
+                print(f"工厂 [{factory_name}] 没有制程/成品图片，跳过")
+                continue
+            tagged = []
+            for main_cat, proc_label in (("制程问题", "过程"), ("成品问题", "成品")):
+                for subcat, images in categories.get(main_cat, {}).items():
+                    for (path, name) in images:
+                        tagged.append((path, name, proc_label, subcat))
+            groups = self._group_images_tagged(tagged)
+            for proc, subcat, items in groups:
+                for page_no, page_items in enumerate(self._plan_factory_pages(items)):
+                    plans.append((factory_name, proc, subcat, page_no > 0, page_items))
+        print(f"海外汇总共 {len(plans)} 页计划")
+
+        base_slide = prs.slides[base_slide_index]
+        slides = [base_slide]
+        insert_index = base_slide_index + 1
+        for i in range(1, len(plans)):
+            new_slide = self.insert_duplicate_slide(prs, base_slide, insert_index, "海外模板")
+            slides.append(new_slide)
+            insert_index += 1
+        for s in slides:
+            self.clear_slide_content(s)
+
+        processed = 0
+        factory_slide_map = {}
+        for slide, plan in zip(slides, plans):
+            factory_name, proc, subcat, continued, page_items = plan
+            factory_slide_map.setdefault(factory_name, []).append(slide)
+            for (image_path, image_name, _), left, width in page_items:
+                try:
+                    self._add_factory_picture(
+                        slide, image_path, left, self._F_TOP,
+                        width, self._F_HEIGHT, skip_compression
+                    )
+                    processed += 1
+                except Exception as e:
+                    print(f"❌ 添加海外汇总图片失败 {image_name}: {e}")
+            if page_items:
+                try:
+                    self._fill_overseas_table(
+                        slide, proc, subcat, page_items[0][0][1], continued
+                    )
+                except Exception as e:
+                    print(f"⚠️ 填写海外汇总表格失败: {e}")
+
+        for factory_name, factory_slides in factory_slide_map.items():
+            n = self._apply_overseas_titles(factory_slides, factory_name)
+            print(f"海外汇总标题已更新：{factory_name} × {n}")
+
+        print(f"海外汇总处理完成: {processed} 张图片 / {len(plans)} 页")
+        return processed, 0, 0
+
     def apply_overseas_placeholders(self, prs, year, month):
         """替换海外模板封面硬编码的 2026年11月度 与 2026.XX.XX。"""
         y = str(year)
@@ -1457,7 +1538,14 @@ class ReportProcessor:
 
     def apply_factory_placeholders(self, prs, factory_key, year, month):
         """替换模板中的 {} 占位符（含跨 run 的），并更新封面日期范围。"""
-        cn, en = self.FACTORY_MAP.get(factory_key, self.FACTORY_MAP['xintang'])
+        # 旧工厂代号走固定中英文映射；多工厂模式下直接把文件夹名当作工厂名
+        factory_name = str(factory_key)
+        entry = self.FACTORY_MAP.get(factory_name)
+        if entry:
+            cn, en = entry
+        else:
+            cn = factory_name
+            en = self.FACTORY_MAP.get(cn, (cn, cn))[1]
         y = str(year)
         m = str(int(month))
         m2 = f"{int(month):02d}"
@@ -1557,18 +1645,21 @@ class ReportProcessor:
                     print("标题幻灯片已更新")
 
 
-def generate_report(template_path, images_dir, year, month, template_type="广州制造厂模板", skip_compression=False, factory="xintang"):
+def generate_report(template_path, images_dir, year, month, template_type="广州制造厂模板", skip_compression=False, factory="xintang", image_dirs=None, factory_groups=None):
     """
     生成月度报告的核心函数
-    
+
     Args:
         template_path: 模板文件路径
-        images_dir: 图片文件夹路径
+        images_dir: 图片文件夹路径（单工厂模式）
         year: 年份（字符串）
         month: 月份（字符串）
-        template_type: 模板类型（广州制造厂模板 / 集团模板）
+        template_type: 模板类型（广州制造厂模板 / 集团模板 / 海外模板）
         skip_compression: 是否跳过压缩（Web版前端已压缩，设为True）
-        
+        factory: 工厂代号或工厂名（制造厂封面占位符用）
+        image_dirs: 多个工厂图片目录，按顺序汇总（集团报告用）
+        factory_groups: [(工厂名, 图片目录), ...]，海外汇总按工厂分段标标题用
+
     Returns:
         (prs, total_generated, total_found, original_pictures_count, total_cleared_pictures)
     """
@@ -1579,13 +1670,26 @@ def generate_report(template_path, images_dir, year, month, template_type="广�
     prs = Presentation(template_path)
     print(f"模板读取成功，共 {len(prs.slides)} 张幻灯片")
     
-    # 分类图片
+    # 分类图片：image_dirs 用于集团报告按工厂顺序汇总多个目录
     print("开始分类图片...")
-    image_categories, total_found_images = processor.categorize_images(images_dir)
-    
+    if image_dirs:
+        subcat_keys = ["机加问题", "错漏装", "组装不良", "外观不良", "包装不良", "其他"]
+        image_categories = {m: {k: [] for k in subcat_keys} for m in ("制程问题", "成品问题")}
+        total_found_images = 0
+        for d in image_dirs:
+            cats, found = processor.categorize_images(d)
+            total_found_images += found
+            for main in ("制程问题", "成品问题"):
+                for sub, imgs in cats.get(main, {}).items():
+                    image_categories[main].setdefault(sub, []).extend(imgs)
+    else:
+        image_categories, total_found_images = processor.categorize_images(images_dir)
+
     # 处理幻灯片
     print("开始处理幻灯片...")
-    if template_type == "海外模板":
+    if template_type == "海外模板" and factory_groups:
+        total_generated_images, original_pictures_count, total_cleared_pictures = processor.process_overseas_multi(prs, factory_groups, skip_compression)
+    elif template_type == "海外模板":
         total_generated_images, original_pictures_count, total_cleared_pictures = processor.process_overseas(prs, image_categories, skip_compression)
     else:
         total_generated_images, original_pictures_count, total_cleared_pictures = processor.process_slides(prs, image_categories, template_type, skip_compression)

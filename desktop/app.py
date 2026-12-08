@@ -66,6 +66,7 @@ HTML_TEMPLATE = """
         .progress-bar { height: 100%; background: linear-gradient(90deg, #667eea, #764ba2); width: 0%; transition: width 0.3s; }
         .progress-text { text-align: center; margin-top: 8px; color: #555; font-size: 14px; }
         .file-count { color: #667eea; font-size: 13px; margin-top: 5px; }
+        .hint { color: #555; font-size: 12px; line-height: 1.7; margin-top: 8px; padding: 10px 12px; background: #f8f9ff; border: 1px solid #e0e0e0; border-radius: 8px; }
         .upload-mode { margin-bottom: 15px; }
         .upload-mode label { display: inline-flex; align-items: center; gap: 8px; margin-right: 20px; cursor: pointer; }
         .upload-mode input[type="radio"] { width: auto; }
@@ -94,19 +95,6 @@ HTML_TEMPLATE = """
         <h1>📊 月度质量问题报告生成器</h1>
         
         <form id="uploadForm">
-            <div class="form-group">
-                <label>工厂</label>
-                <div class="factory-buttons" id="factory">
-                    <input type="radio" id="factory-xintang" name="factory" value="xintang" checked>
-                    <label for="factory-xintang">新塘工厂 Xintang</label>
-                    <input type="radio" id="factory-shitan1" name="factory" value="shitan1">
-                    <label for="factory-shitan1">石滩一工厂 Shitan1</label>
-                    <input type="radio" id="factory-shitan2" name="factory" value="shitan2">
-                    <label for="factory-shitan2">石滩二工厂 Shitan2</label>
-                    <input type="radio" id="factory-dongguan" name="factory" value="dongguan">
-                    <label for="factory-dongguan">东莞工厂 Dongguan</label>
-                </div>
-            </div>
             <div class="form-group date-group">
                 <div>
                     <label for="year">年份</label>
@@ -133,14 +121,23 @@ HTML_TEMPLATE = """
                 </div>
                 
                 <div id="folderUploadArea">
-                    <label for="imagesFolder">图片文件夹（包含 01.制程问题、02.成品问题 等）</label>
+                    <label for="imagesFolder">请选择「月份文件夹」（例如 2026年\\10月）</label>
                     <input type="file" id="imagesFolder" webkitdirectory directory class="folder-input">
+                    <div class="hint">
+                        打开月份文件夹后，里面应当是各个工厂子文件夹，例如：<br>
+                        &nbsp;&nbsp;10月\\东莞工厂\\01.制程问题\\<br>
+                        &nbsp;&nbsp;10月\\东莞工厂\\02.成品问题\\<br>
+                        系统会自动识别每个工厂，分别生成制造厂报告，并额外汇总生成 1 份海外质安部报告。
+                    </div>
                     <div class="file-count" id="fileCount"></div>
                 </div>
-                
+
                 <div id="archiveUploadArea" style="display: none;">
-                    <label for="images">图片压缩包 (.zip)</label>
+                    <label for="images">图片压缩包 (.zip) — 请压缩整个月份文件夹</label>
                     <input type="file" id="images" name="images" accept=".zip">
+                    <div class="hint">
+                        zip 内结构应为：10月\\东莞工厂\\01.制程问题\\...，不要只压缩某一个工厂的 01./02. 文件夹。
+                    </div>
                 </div>
             </div>
 
@@ -164,7 +161,7 @@ HTML_TEMPLATE = """
         
         <div class="download-section" id="downloadSection">
             <h2 style="text-align: center; color: #333; margin-bottom: 20px;">✅ 报告生成成功！</h2>
-            <p style="text-align: center; color: #666; margin-bottom: 20px;">请点击下方按钮分别保存两个报告</p>
+            <p style="text-align: center; color: #666; margin-bottom: 20px;">请点击下方按钮保存对应报告</p>
             
             <div class="download-buttons" id="downloadButtons"></div>
             
@@ -179,6 +176,11 @@ HTML_TEMPLATE = """
         document.getElementById('month').value = now.getMonth() + 1;
 
         let selectedFiles = [];
+
+        // 月目录里的这些照片不参与报告生成，前端也不上传，避免白传几百张
+        function shouldSkipImage(relativePath) {
+            return relativePath.includes('03.原材料问题') || relativePath.includes('合格照片');
+        }
 
         function log(message) {
             const logDiv = document.getElementById('log');
@@ -218,10 +220,21 @@ HTML_TEMPLATE = """
         document.getElementById('imagesFolder').addEventListener('change', function(e) {
             selectedFiles = Array.from(e.target.files);
             const imageFiles = selectedFiles.filter(f => 
-                f.type.startsWith('image/') || f.name.match(/\\.(jpg|jpeg|png|gif|webp|bmp)$/i)
+                (f.type.startsWith('image/') || f.name.match(/\\.(jpg|jpeg|png|gif|webp|bmp)$/i)) &&
+                !shouldSkipImage(f.webkitRelativePath || f.name)
             );
-            document.getElementById('fileCount').textContent = 
-                `已选择 ${imageFiles.length} 张图片，共 ${selectedFiles.length} 个文件`;
+            const factorySet = new Set();
+            imageFiles.forEach(f => {
+                const parts = (f.webkitRelativePath || '').split('/');
+                if (parts.length > 2 && !/^0[123][.]/.test(parts[1]) && parts[1] !== '合格照片') {
+                    factorySet.add(parts[1]);
+                }
+            });
+            let countText = `已选择 ${imageFiles.length} 张图片，共 ${selectedFiles.length} 个文件`;
+            if (factorySet.size > 0) {
+                countText += `；将自动生成 ${factorySet.size} 个工厂的报告`;
+            }
+            document.getElementById('fileCount').textContent = countText;
         });
 
         // 图片压缩函数
@@ -283,7 +296,6 @@ HTML_TEMPLATE = """
             try {
                 const uploadMode = document.querySelector('input[name="uploadMode"]:checked').value;
                 const formData = new FormData();
-                formData.append('factory', document.querySelector('input[name="factory"]:checked').value);
                 formData.append('year', document.getElementById('year').value);
                 formData.append('month', document.getElementById('month').value);
                 
@@ -292,7 +304,8 @@ HTML_TEMPLATE = """
                     updateProgress(0, '准备压缩图片...');
                     
                     const imageFiles = selectedFiles.filter(f => 
-                        f.type.startsWith('image/') || f.name.match(/\\.(jpg|jpeg|png|gif|webp|bmp)$/i)
+                        (f.type.startsWith('image/') || f.name.match(/\\.(jpg|jpeg|png|gif|webp|bmp)$/i)) &&
+                        !shouldSkipImage(f.webkitRelativePath || f.name)
                     );
                     
                     totalImageCount = imageFiles.length;
@@ -504,40 +517,46 @@ HTML_TEMPLATE = """
         function showDownloadSection(response) {
             // 隐藏表单
             document.getElementById('uploadForm').style.display = 'none';
-            
+
             // 显示下载区域
             const downloadSection = document.getElementById('downloadSection');
             downloadSection.classList.add('show');
-            
+
             const files = response.files;
             window.downloadFiles = files;
             window.cachedBlobs = {};
-            
-            // 先显示下载按钮，但禁用
+
             const downloadButtons = document.getElementById('downloadButtons');
             downloadButtons.innerHTML = '';
-            
-            // 制造厂报告：按钮文字与下载文件名使用同一个后端返回的工厂名，保证严格对应
-            const factoryCn = response.factory_cn || '新塘';
-            const btn1 = document.createElement('button');
-            btn1.className = 'download-btn';
-            btn1.id = 'downloadBtn-factory';
-            btn1.textContent = '📊 保存' + factoryCn + '制造厂报告';
-            btn1.disabled = true;
-            btn1.style.opacity = '0.6';
-            btn1.onclick = () => saveFile('factory');
-            downloadButtons.appendChild(btn1);
-            
+
+            // 每个工厂一个制造厂报告按钮；按钮文字与下载文件名都来自后端
+            const factories = response.factories || [];
+            // 兼容旧后端响应：没有 factories 时退化为单工厂
+            if (!factories.length && files.factory) {
+                factories.push({
+                    key: 'factory',
+                    name: response.factory_cn || '新塘',
+                    filename: files.factory.name
+                });
+            }
+
+            const cacheJobs = [];
+            factories.forEach((f) => {
+                const btn = document.createElement('button');
+                btn.className = 'download-btn';
+                btn.id = 'downloadBtn-' + f.key;
+                btn.textContent = '📊 保存' + f.name + '制造厂报告';
+                btn.disabled = true;
+                btn.style.opacity = '0.6';
+                btn.onclick = () => saveFile(f.key);
+                downloadButtons.appendChild(btn);
+                if (files[f.key]) {
+                    cacheJobs.push([files[f.key], f.key]);
+                }
+            });
+
             // 集团报告：暂时隐藏下载按钮，后端仍照常生成，只是不提供下载
-            // const btn2 = document.createElement('button');
-            // btn2.className = 'download-btn';
-            // btn2.id = 'downloadBtn-group';
-            // btn2.textContent = '📊 保存集团报告';
-            // btn2.disabled = true;
-            // btn2.style.opacity = '0.6';
-            // btn2.onclick = () => saveFile('group');
-            // downloadButtons.appendChild(btn2);
-            
+
             // 海外模板报告（封面年月按用户选择替换）
             const btn3 = document.createElement('button');
             btn3.className = 'download-btn';
@@ -547,13 +566,17 @@ HTML_TEMPLATE = """
             btn3.style.opacity = '0.6';
             btn3.onclick = () => saveFile('overseas');
             downloadButtons.appendChild(btn3);
-            
+            if (files.overseas) {
+                cacheJobs.push([files.overseas, 'overseas']);
+            }
+
             // 开始自动缓存
             log('开始缓存报告文件...');
-            cacheFile(files.factory, 'factory').then(() => {
-                // 集团报告暂不下载，跳过缓存
-                return cacheFile(files.overseas, 'overseas');
-            }).then(() => {
+            let chain = Promise.resolve();
+            cacheJobs.forEach(([fileInfo, type]) => {
+                chain = chain.then(() => cacheFile(fileInfo, type));
+            });
+            chain.then(() => {
                 log('✓ 所有报告缓存完成！');
             });
         }
@@ -764,112 +787,170 @@ def generate():
             
             # 打印解压后的目录结构，方便调试
             print(f"图片目录内容: {os.listdir(images_dir)}")
-            
-            # 生成工厂模板
+
+            # 兼容 zip 顶层再包一层月目录（如 10月/东莞工厂/01.制程问题）
+            def _has_factory_layer(path):
+                for n in os.listdir(path):
+                    sub = os.path.join(path, n)
+                    if not os.path.isdir(sub):
+                        continue
+                    if any(os.path.isdir(os.path.join(sub, issue))
+                           for issue in ('01.制程问题', '02.成品问题')):
+                        return True
+                return False
+
+            top_items = [n for n in os.listdir(images_dir)
+                         if os.path.isdir(os.path.join(images_dir, n))]
+            root_has_issues = any(os.path.isdir(os.path.join(images_dir, issue))
+                                  for issue in ('01.制程问题', '02.成品问题'))
+            if (len(top_items) == 1 and not root_has_issues
+                    and _has_factory_layer(os.path.join(images_dir, top_items[0]))):
+                images_dir = os.path.join(images_dir, top_items[0])
+                print(f"下钻到月目录层: {top_items[0]}")
+
+            # 识别工厂层：月目录下每个含 01./02. 的子文件夹算一个工厂
+            factory_dirs = []
+            if root_has_issues or any(os.path.isdir(os.path.join(images_dir, issue))
+                                      for issue in ('01.制程问题', '02.成品问题')):
+                factory_cn_default = {'xintang': '新塘', 'shitan1': '石滩一',
+                                      'shitan2': '石滩二', 'dongguan': '东莞'}.get(factory, '新塘')
+                factory_dirs = [(factory_cn_default, images_dir)]
+                print(f"单工厂压缩包模式: {factory_cn_default}")
+            else:
+                for name in sorted(os.listdir(images_dir)):
+                    d = os.path.join(images_dir, name)
+                    if not os.path.isdir(d):
+                        continue
+                    if any(os.path.isdir(os.path.join(d, issue))
+                           for issue in ('01.制程问题', '02.成品问题')):
+                        factory_dirs.append((name, d))
+                print(f"检测到 {len(factory_dirs)} 个工厂: {[n for n, _ in factory_dirs]}")
+                if not factory_dirs:
+                    return "未在压缩包中找到工厂文件夹（需包含 01.制程问题 或 02.成品问题）", 400
+
+            # 生成制造厂模板：每个工厂一份
             print("\n" + "=" * 50)
-            print("生成工厂模板...")
+            print(f"生成制造厂模板... 共 {len(factory_dirs)} 个工厂")
             print("=" * 50)
-            
+
             if not os.path.exists(FACTORY_TEMPLATE_PATH):
                 return f"工厂模板未找到: {FACTORY_TEMPLATE_PATH}，请先将模板放到templates目录", 500
-            
-            prs_factory, total_generated_factory, total_found_factory, _, _ = generate_report(
-                FACTORY_TEMPLATE_PATH, images_dir, year, month, "广州制造厂模板", skip_compression=True, factory=factory
-            )
-            
-            factory_cn = {'xintang':'新塘','shitan1':'石滩一','shitan2':'石滩二','dongguan':'东莞'}.get(factory, '新塘')
-            filename_factory = f"亚太事业部{factory_cn}制造厂{year}年{month}月质量问题报告.pptx"
-            output_path_factory = os.path.join(temp_dir, filename_factory)
-            prs_factory.save(output_path_factory)
-            print(f"工厂模板保存完成! 生成: {total_generated_factory} / {total_found_factory}")
-            
-            # 生成集团模板
+
+            factory_outputs = []
+            for factory_name, factory_dir in factory_dirs:
+                prs_factory, generated, found, _, _ = generate_report(
+                    FACTORY_TEMPLATE_PATH, factory_dir, year, month, "广州制造厂模板",
+                    skip_compression=True, factory=factory_name
+                )
+                safe_name = str(factory_name).replace('/', '_').replace('\\', '_')
+                filename_factory = f"亚太事业部{safe_name}制造厂{year}年{month}月质量问题报告.pptx"
+                output_path_factory = os.path.join(temp_dir, filename_factory)
+                prs_factory.save(output_path_factory)
+                factory_outputs.append({
+                    'name': safe_name,
+                    'filename': filename_factory,
+                    'path': output_path_factory,
+                })
+                print(f"工厂模板保存完成 [{factory_name}]! 生成: {generated} / {found}")
+
+            # 生成集团模板：按工厂顺序汇总所有图片
             print("\n" + "=" * 50)
             print("生成集团模板...")
             print("=" * 50)
-            
+
             if not os.path.exists(GROUP_TEMPLATE_PATH):
                 return f"集团模板未找到: {GROUP_TEMPLATE_PATH}，请先将模板放到templates目录", 500
-            
+
             prs_group, total_generated_group, total_found_group, _, _ = generate_report(
-                GROUP_TEMPLATE_PATH, images_dir, year, month, "集团模板", skip_compression=True
+                GROUP_TEMPLATE_PATH, images_dir, year, month, "集团模板",
+                skip_compression=True, image_dirs=[d for _, d in factory_dirs]
             )
-            
+
             filename_group = f"亚太事业部工作质量问题{year}年{month}月报告.pptx"
             output_path_group = os.path.join(temp_dir, filename_group)
             prs_group.save(output_path_group)
             print(f"集团模板保存完成! 生成: {total_generated_group} / {total_found_group}")
-            
-            # 生成海外模板
+
+            # 生成海外模板：所有工厂汇总，每页标题带工厂名
             print("\n" + "=" * 50)
             print("生成海外模板...")
             print("=" * 50)
-            
+
             if not os.path.exists(OVERSEAS_TEMPLATE_PATH):
                 return f"海外模板未找到: {OVERSEAS_TEMPLATE_PATH}，请先将模板放到templates目录", 500
-            
+
             prs_overseas, total_generated_overseas, total_found_overseas, _, _ = generate_report(
-                OVERSEAS_TEMPLATE_PATH, images_dir, year, month, "海外模板", skip_compression=True
+                OVERSEAS_TEMPLATE_PATH, images_dir, year, month, "海外模板",
+                skip_compression=True, factory_groups=[(n, d) for n, d in factory_dirs]
             )
-            
+
             filename_overseas = f"海外质安部月度会议-亚太事业部({year}年{month}月).pptx"
             output_path_overseas = os.path.join(temp_dir, filename_overseas)
             prs_overseas.save(output_path_overseas)
             print(f"海外模板保存完成! 生成: {total_generated_overseas} / {total_found_overseas}")
-            
+
             print("\n" + "=" * 50)
             print("所有模板生成完成!")
             print("=" * 50)
-            
+
             sys.stdout = old_stdout
-            
+
             # 创建临时目录来存放文件
             download_dir = tempfile.mkdtemp(prefix='monthly_report_')
             import shutil
             import uuid
-            
+
             # 生成唯一的ID
             download_id = str(uuid.uuid4())
-            
+
             # 复制文件
-            shutil.copy(output_path_factory, os.path.join(download_dir, filename_factory))
+            for item in factory_outputs:
+                shutil.copy(item['path'], os.path.join(download_dir, item['filename']))
             shutil.copy(output_path_group, os.path.join(download_dir, filename_group))
             shutil.copy(output_path_overseas, os.path.join(download_dir, filename_overseas))
-            
+
             # 写入前先清理过期下载目录，避免长期运行占满磁盘
             cleanup_expired_downloads()
+
+            files_map = {f'factory_{i}': item['filename']
+                         for i, item in enumerate(factory_outputs)}
+            files_map['factory'] = factory_outputs[0]['filename']  # 兼容旧链接
+            files_map['group'] = filename_group
+            files_map['overseas'] = filename_overseas
 
             # 保存到全局字典，并记录创建时间用于 TTL 判定
             DOWNLOAD_DIRS[download_id] = {
                 'dir': download_dir,
                 'created_at': time.time(),
-                'files': {
-                    'factory': filename_factory,
-                    'group': filename_group,
-                    'overseas': filename_overseas
-                }
+                'files': files_map
             }
-            
+
             # 返回JSON
             from flask import jsonify
+            files_response = {
+                f'factory_{i}': {
+                    'name': item['filename'],
+                    'url': f'/download/{download_id}/factory_{i}'
+                }
+                for i, item in enumerate(factory_outputs)
+            }
+            files_response['group'] = {
+                'name': filename_group,
+                'url': f'/download/{download_id}/group'
+            }
+            files_response['overseas'] = {
+                'name': filename_overseas,
+                'url': f'/download/{download_id}/overseas'
+            }
             return jsonify({
                 'success': True,
                 'download_id': download_id,
-                'factory_cn': factory_cn,
-                'files': {
-                    'factory': {
-                        'name': filename_factory,
-                        'url': f'/download/{download_id}/factory'
-                    },
-                    'group': {
-                        'name': filename_group,
-                        'url': f'/download/{download_id}/group'
-                    },
-                    'overseas': {
-                        'name': filename_overseas,
-                        'url': f'/download/{download_id}/overseas'
-                    }
-                }
+                'factory_cn': factory_outputs[0]['name'],
+                'factories': [
+                    {'key': f'factory_{i}', 'name': item['name'], 'filename': item['filename']}
+                    for i, item in enumerate(factory_outputs)
+                ],
+                'files': files_response
             })
     
     except Exception as e:
